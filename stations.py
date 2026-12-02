@@ -16,6 +16,8 @@ CACHE_DIR = BASE_DIR / "data"
 CACHE_FILE = CACHE_DIR / "station_configs.json"
 
 ALLOWED_STATIONS = {
+    "7 av",
+    "47-50 sts-rockefeller ctr",
     "w 4 st-wash sq",
     "jay st-metrotech",
     "bergen st",
