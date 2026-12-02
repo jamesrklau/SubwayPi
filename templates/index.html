@@ -124,7 +124,7 @@
 <body>
 <div class="container">
 
-    <h1>{{ station_name }}</h1>
+    <h1>{{ station_name }} — {{ station_line }}</h1>
 
     <select
         id="station-select"
@@ -136,7 +136,7 @@
                 value="{{ station.station_id }}"
                 {% if station.station_id == station_id %}selected{% endif %}
             >
-                {{ station.name }}
+                {{ station.name }} — {{ station.borough }} ({{ station.line }})
             </option>
         {% endfor %}
     </select>

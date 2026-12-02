@@ -10,6 +10,7 @@ from urllib.request import urlopen
 
 
 STOPS_URL = "https://rrgtfsfeeds.s3.amazonaws.com/gtfs_supplemented.zip"
+MTA_STATIONS_URL = "https://data.ny.gov/resource/39hk-dx4f.json?$limit=5000"
 
 BASE_DIR = Path(__file__).resolve().parent
 CACHE_DIR = BASE_DIR / "data"
@@ -51,6 +52,54 @@ FEED_FOR_ROUTE = {
     "W": "NQRW",
 }
 
+def _load_station_metadata():
+    """Download official MTA metadata, indexed by GTFS parent station ID."""
+    print("Downloading MTA station metadata...")
+
+    with urlopen(MTA_STATIONS_URL, timeout=30) as response:
+        records = json.load(response)
+
+    metadata = {}
+
+    borough_names = {
+        "M": "Manhattan",
+        "Bk": "Brooklyn",
+        "Q": "Queens",
+        "Bx": "Bronx",
+        "SI": "Staten Island",
+    }
+
+    for record in records:
+        station_id = record.get("gtfs_stop_id")
+
+        if not station_id:
+            continue
+
+        latitude = record.get("gtfs_latitude")
+        longitude = record.get("gtfs_longitude")
+
+        metadata[station_id] = {
+            "borough": borough_names.get(
+                record.get("borough"), record.get("borough")
+            ),
+            "mta_station_id": record.get("station_id"),
+            "complex_id": record.get("complex_id"),
+            "division": record.get("division"),
+            "line": record.get("line"),
+            "latitude": float(latitude) if latitude else None,
+            "longitude": float(longitude) if longitude else None,
+            "ada": record.get("ada") == "1",
+            "north_direction_label": record.get(
+                "north_direction_label"
+            ),
+            "south_direction_label": record.get(
+                "south_direction_label"
+            ),
+        }
+
+    print(f"MTA metadata loaded: {len(metadata)} stations")
+
+    return metadata
 
 def _read_csv(archive, filename):
     """Open a CSV member from the GTFS ZIP archive."""
@@ -61,6 +110,7 @@ def _read_csv(archive, filename):
 
 def _load_relevant_stops(archive):
     """Find supported parent stations and their platform stops."""
+
     parents = {}
     parent_ids = set()
 
@@ -68,17 +118,19 @@ def _load_relevant_stops(archive):
     for stop in _read_csv(archive, "stops.txt"):
         name = stop.get("stop_name", "").strip()
         normalized = name.casefold()
+        stop_id = stop.get("stop_id")
 
         if (
             stop.get("location_type") == "1"
             and normalized in ALLOWED_STATIONS
-            and stop.get("stop_id")
+            and stop_id
         ):
-            parents.setdefault(normalized, []).append({
-                "stop_id": stop["stop_id"],
+            parents[stop_id] = {
+                "stop_id": stop_id,
                 "name": name,
-            })
-            parent_ids.add(stop["stop_id"])
+            }
+
+            parent_ids.add(stop_id)
 
     if not parents:
         raise RuntimeError("No supported stations were found in GTFS.")
@@ -98,22 +150,19 @@ def _load_relevant_stops(archive):
 
     return parents, platforms
 
+def _build_configurations(archive, station_metadata=None):
+    """Build compact configurations for supported stations."""
 
-def _build_configurations(archive):
-    """Build compact configurations for the supported stations."""
+    station_metadata = station_metadata or {}
+
     parents, platforms_by_parent = _load_relevant_stops(archive)
 
-    # Combine platforms for stations that have multiple parent IDs.
     station_data = {}
 
-    for normalized_name, parent_records in parents.items():
-        station_ids = sorted(
-            record["stop_id"] for record in parent_records
-        )
+    # Each GTFS parent station gets its own configuration.
+    for parent_id, parent_record in parents.items():
 
-        platform_records = []
-        for parent_id in station_ids:
-            platform_records.extend(platforms_by_parent[parent_id])
+        platform_records = platforms_by_parent[parent_id]
 
         platform_ids = {
             platform["stop_id"] for platform in platform_records
@@ -140,23 +189,28 @@ def _build_configurations(archive):
         for items in directions.values():
             items.sort(key=lambda item: item["stop_id"])
 
-        station_data[normalized_name] = {
-            "station_id": station_ids[0],
-            "station_ids": station_ids,
-            "name": parent_records[0]["name"],
+        station_data[parent_id] = {
+            "station_id": parent_id,
+            "station_ids": [parent_id],
+            "name": parent_record["name"],
             "platforms": directions,
             "platform_ids": platform_ids,
             "routes": set(),
         }
 
     all_platform_ids = set()
-    for station in station_data.values():
-        all_platform_ids.update(station["platform_ids"])
+    platform_to_station = {}
 
-    # Find only trips that serve one of our supported platforms.
+    for station_id, station in station_data.items():
+        for platform_id in station["platform_ids"]:
+            all_platform_ids.add(platform_id)
+            platform_to_station[platform_id] = station_id
+
+    # Find only trips that serve our supported platforms.
     relevant_trip_ids = set()
+
     trips_by_station = {
-        name: set() for name in station_data
+        station_id: set() for station_id in station_data
     }
 
     for stop_time in _read_csv(archive, "stop_times.txt"):
@@ -168,9 +222,8 @@ def _build_configurations(archive):
 
         relevant_trip_ids.add(trip_id)
 
-        for name, station in station_data.items():
-            if stop_id in station["platform_ids"]:
-                trips_by_station[name].add(trip_id)
+        station_id = platform_to_station[stop_id]
+        trips_by_station[station_id].add(trip_id)
 
     # Retain route IDs only for relevant trips.
     relevant_routes = {}
@@ -184,11 +237,12 @@ def _build_configurations(archive):
 
     # Load only route records referenced by those trips.
     route_names = {}
+    required_route_ids = set(relevant_routes.values())
 
     for route in _read_csv(archive, "routes.txt"):
         route_id = route.get("route_id")
 
-        if route_id in set(relevant_routes.values()):
+        if route_id in required_route_ids:
             route_names[route_id] = (
                 route.get("route_short_name") or route_id
             )
@@ -196,10 +250,10 @@ def _build_configurations(archive):
     # Assemble each station's final configuration.
     configurations = {}
 
-    for name, station in station_data.items():
+    for station_id, station in station_data.items():
         serving_routes = set()
 
-        for trip_id in trips_by_station[name]:
+        for trip_id in trips_by_station[station_id]:
             route_id = relevant_routes.get(trip_id)
             route_name = route_names.get(route_id)
 
@@ -211,15 +265,32 @@ def _build_configurations(archive):
 
         for route in sorted(serving_routes):
             feed = FEED_FOR_ROUTE.get(route)
+
             if feed:
                 feeds.add(feed)
             else:
                 unmapped_routes.append(route)
 
-        configurations[station["station_id"]] = {
-            "station_id": station["station_id"],
-            "station_ids": station["station_ids"],
+        metadata = station_metadata.get(station_id, {})
+
+        configurations[station_id] = {
+            "station_id": station_id,
+            "station_ids": [station_id],
             "name": station["name"],
+            "borough": metadata.get("borough"),
+            "mta_station_id": metadata.get("mta_station_id"),
+            "complex_id": metadata.get("complex_id"),
+            "division": metadata.get("division"),
+            "line": metadata.get("line"),
+            "latitude": metadata.get("latitude"),
+            "longitude": metadata.get("longitude"),
+            "ada": metadata.get("ada"),
+            "north_direction_label": metadata.get(
+                "north_direction_label"
+            ),
+            "south_direction_label": metadata.get(
+                "south_direction_label"
+            ),
             "platforms": station["platforms"],
             "routes": sorted(serving_routes),
             "feeds": sorted(feeds),
@@ -227,7 +298,6 @@ def _build_configurations(archive):
         }
 
     return configurations
-
 
 def build_station_cache():
     """Download GTFS once and write compact station configurations."""
@@ -237,10 +307,15 @@ def build_station_cache():
         data = response.read()
 
     print(f"Downloaded {len(data):,} bytes.")
+    station_metadata = _load_station_metadata()
+
     print("Building station configurations...")
 
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
-        configurations = _build_configurations(archive)
+        configurations = _build_configurations(
+            archive,
+            station_metadata,
+        )
 
     if not configurations:
         raise RuntimeError("No station configurations were generated.")
@@ -299,18 +374,28 @@ def load_station_cache():
 
 
 def get_station_list(configurations):
-    """Return the curated station list."""
+    """Return the station list with identifying metadata."""
+
     return sorted(
         [
             {
                 "station_id": config["station_id"],
                 "name": config["name"],
+                "borough": config.get("borough"),
+                "line": config.get("line"),
+                "routes": config["routes"],
+                "latitude": config.get("latitude"),
+                "longitude": config.get("longitude"),
+                "ada": config.get("ada"),
             }
             for config in configurations.values()
         ],
-        key=lambda station: station["name"].casefold(),
+        key=lambda station: (
+            station["borough"] or "",
+            station["name"].casefold(),
+            station["station_id"],
+        ),
     )
-
 
 def get_station_config(configurations, station_id):
     """Return a cached configuration by station ID."""

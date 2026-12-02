@@ -152,6 +152,8 @@ def home():
         station_id=station_id,
         stations=get_station_list(),
         direction=direction,
+        station_borough=station_config.get("borough", ""),
+        station_line=station_config.get("line", ""),
         updated=time.strftime("%H:%M:%S")
     )
 
@@ -175,7 +177,9 @@ def compact():
         station_id=station_id,
         stations=get_station_list(),
         direction=direction,
-        updated=time.strftime("%H:%M:%S")
+        updated=time.strftime("%H:%M:%S"),
+        station_borough=station_config.get("borough", ""),
+        station_line=station_config.get("line", "")
     )
 
 
