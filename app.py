@@ -37,7 +37,7 @@ def start_feed_cache():
 
     feed_cache.start()
 
-DEFAULT_STATION_ID = "A32"  # W 4 St-Wash Sq
+DEFAULT_STATION_ID = "167"  # W 4 St-Wash Sq
 DEFAULT_DIRECTION = "northbound"
 
 
@@ -153,7 +153,7 @@ def home():
         stations=get_station_list(),
         direction=direction,
         station_borough=station_config.get("borough", ""),
-        station_line=station_config.get("line", ""),
+        station_line=station_config.get("line", []),
         updated=time.strftime("%H:%M:%S")
     )
 
@@ -179,7 +179,7 @@ def compact():
         direction=direction,
         updated=time.strftime("%H:%M:%S"),
         station_borough=station_config.get("borough", ""),
-        station_line=station_config.get("line", "")
+        station_line=station_config.get("line", [])
     )
 
 

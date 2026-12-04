@@ -118,28 +118,116 @@
             text-align: center;
             padding: 20px;
         }
+
+    /* Collapsible station selector */
+    .station-picker {
+        position: relative;
+        margin-bottom: 20px;
+        color: white;
+    }
+
+    .station-picker > summary {
+        list-style: none;
+        cursor: pointer;
+        padding: 14px;
+        background: #222;
+        border: 1px solid #444;
+        border-radius: 8px;
+        font-size: 16px;
+    }
+
+    .station-picker > summary::-webkit-details-marker,
+    .borough-group > summary::-webkit-details-marker {
+        display: none;
+    }
+
+    .station-picker > summary::after {
+        content: "▾";
+        float: right;
+    }
+
+    .station-picker[open] > summary {
+        border-radius: 8px 8px 0 0;
+    }
+
+    .station-picker-content {
+        background: #222;
+        border: 1px solid #444;
+        border-top: none;
+        border-radius: 0 0 8px 8px;
+        max-height: 350px;
+        overflow-y: auto;
+    }
+
+    .borough-group > summary {
+        cursor: pointer;
+        padding: 12px 14px;
+        background: #303030;
+        font-weight: bold;
+        border-bottom: 1px solid #444;
+    }
+
+    .station-option {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 12px;
+        padding: 12px 14px;
+        color: white;
+        text-decoration: none;
+        border-bottom: 1px solid #383838;
+    }
+
+    .station-option:hover,
+    .station-option.active {
+        background: #444;
+    }
+
+    .station-routes {
+        color: #aaa;
+        font-size: 12px;
+        white-space: nowrap;
+    }
+
+    .station-option.active .station-routes {
+        color: white;
+    }
+
     </style>
 </head>
 
 <body>
 <div class="container">
 
-    <h1>{{ station_name }} — {{ station_line }}</h1>
 
-    <select
-        id="station-select"
-        class="station-selector"
-        aria-label="Select station"
-    >
-        {% for station in stations %}
-            <option
-                value="{{ station.station_id }}"
-                {% if station.station_id == station_id %}selected{% endif %}
-            >
-                {{ station.name }} — {{ station.borough }} ({{ station.line }})
-            </option>
-        {% endfor %}
-    </select>
+    <h1>{{ station_name }} — {{ station_borough }}</h1>
+
+    <details class="station-picker">
+        <summary>Change station</summary>
+
+        <div class="station-picker-content">
+            {% for borough in stations | map(attribute='borough') | unique | sort %}
+                <details class="borough-group"
+                    {% if stations | selectattr('borough', 'equalto', borough) | selectattr('station_id', 'equalto', station_id) | list %}open{% endif %}>
+
+                    <summary>{{ borough }}</summary>
+
+                    {% for station in stations if station.borough == borough %}
+                        <a
+                            class="station-option {{ 'active' if station.station_id == station_id else '' }}"
+                            href="/?station={{ station.station_id }}&direction={{ direction }}"
+                        >
+                            <span>{{ station.name }}</span>
+                            <span class="station-routes">
+                                {{ station.routes | join(' · ') }}
+                            </span>
+                        </a>
+                    {% endfor %}
+
+                </details>
+            {% endfor %}
+        </div>
+    </details>
 
     <div class="direction-selector">
         <a
@@ -167,21 +255,7 @@
 </div>
 
 <script>
-const stationSelect = document.getElementById("station-select");
 const currentDirection = "{{ direction }}";
-
-// --------------------------------
-// Station selection
-// --------------------------------
-
-stationSelect.addEventListener("change", () => {
-    const params = new URLSearchParams({
-        station: stationSelect.value,
-        direction: currentDirection
-    });
-
-    window.location.href = `/?${params.toString()}`;
-});
 
 
 // --------------------------------
@@ -242,7 +316,7 @@ function animateReorder(container, previousPositions) {
 async function updateTrains() {
     try {
         const params = new URLSearchParams({
-            station: stationSelect.value,
+            station: "{{station_id}}",
             direction: currentDirection
         });
 

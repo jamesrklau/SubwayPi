@@ -5,8 +5,10 @@ import zipfile
 
 import pytest
 
-from stations import _build_configurations
-
+from stations import (
+    _build_configurations,
+    _aggregate_station_complexes,
+)
 
 @pytest.fixture
 def station_archive():
@@ -186,7 +188,8 @@ def test_station_metadata_is_attached(
     config = configurations["JAY"]
 
     assert config["borough"] == "Brooklyn"
-    assert config["line"] == "IND"
+    assert config["lines"] == ["IND"]
+    assert config["station_metadata"]["JAY"]["line"] == "IND"
     assert config["latitude"] == 40.6925
     assert config["longitude"] == -73.9872
     assert config["ada"] is True
@@ -221,3 +224,108 @@ def test_missing_metadata_does_not_break_configuration(
 
     assert configurations["JAY"]["borough"] is None
     assert configurations["JAY"]["routes"] == ["A", "C", "R"]
+
+
+def test_aggregates_stations_in_same_complex():
+
+    station_configs = {
+        "A32": {
+            "station_id": "A32",
+            "complex_id": "167",
+            "name": "W 4 St-Wash Sq",
+            "borough": "Manhattan",
+            "line": "8 Avenue",
+            "routes": ["A", "C", "E"],
+            "feeds": ["ACE"],
+            "unmapped_routes": [],
+            "ada": True,
+            "platforms": {
+                "northbound": [{"stop_id": "A32N"}],
+                "southbound": [{"stop_id": "A32S"}],
+                "unknown": [],
+            },
+        },
+        "D20": {
+            "station_id": "D20",
+            "complex_id": "167",
+            "name": "W 4 St-Wash Sq",
+            "borough": "Manhattan",
+            "line": "6 Avenue",
+            "routes": ["B", "D", "F", "M"],
+            "feeds": ["BDFM"],
+            "unmapped_routes": [],
+            "ada": False,
+            "platforms": {
+                "northbound": [{"stop_id": "D20N"}],
+                "southbound": [{"stop_id": "D20S"}],
+                "unknown": [],
+            },
+        },
+    }
+
+    complexes = _aggregate_station_complexes(station_configs)
+
+    assert list(complexes) == ["167"]
+
+    config = complexes["167"]
+
+    assert config["station_ids"] == ["A32", "D20"]
+    assert config["routes"] == ["A", "B", "C", "D", "E", "F", "M"]
+    assert config["feeds"] == ["ACE", "BDFM"]
+    assert config["lines"] == ["6 Avenue", "8 Avenue"]
+
+    assert {
+        platform["stop_id"]
+        for platform in config["platforms"]["northbound"]
+    } == {"A32N", "D20N"}
+
+    assert {
+        platform["stop_id"]
+        for platform in config["platforms"]["southbound"]
+    } == {"A32S", "D20S"}
+
+    assert config["ada"] is True
+
+
+def test_different_complexes_remain_separate():
+
+    station_configs = {
+        "D14": {
+            "station_id": "D14",
+            "complex_id": "277",
+            "name": "7 Av",
+            "borough": "Manhattan",
+            "line": "8 Avenue",
+            "routes": ["B", "D", "E"],
+            "feeds": ["BDFM"],
+            "unmapped_routes": [],
+            "platforms": {
+                "northbound": [],
+                "southbound": [],
+                "unknown": [],
+            },
+        },
+        "D25": {
+            "station_id": "D25",
+            "complex_id": "41",
+            "name": "7 Av",
+            "borough": "Brooklyn",
+            "line": "Broadway - Brighton",
+            "routes": ["B", "Q"],
+            "feeds": ["BDFM", "NQRW"],
+            "unmapped_routes": [],
+            "platforms": {
+                "northbound": [],
+                "southbound": [],
+                "unknown": [],
+            },
+        },
+    }
+
+    complexes = _aggregate_station_complexes(station_configs)
+
+    assert set(complexes) == {"277", "41"}
+    assert complexes["277"]["name"] == "7 Av"
+    assert complexes["41"]["name"] == "7 Av"
+    assert complexes["277"]["borough"] == "Manhattan"
+    assert complexes["41"]["borough"] == "Brooklyn"

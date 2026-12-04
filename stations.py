@@ -150,6 +150,99 @@ def _load_relevant_stops(archive):
 
     return parents, platforms
 
+
+def _aggregate_station_complexes(station_configs):
+    """Combine individual GTFS stations into MTA station complexes."""
+
+    complexes = {}
+
+    for config in station_configs.values():
+        # Use the MTA complex ID as the new station ID.
+        # Fall back to the original ID if metadata is unavailable.
+        complex_id = str(
+            config.get("complex_id") or config["station_id"]
+        )
+
+        if complex_id not in complexes:
+            complexes[complex_id] = {
+                "station_id": complex_id,
+                "complex_id": complex_id,
+                "name": config["name"],
+                "borough": config.get("borough"),
+                "station_ids": [],
+                "lines": [],
+                "station_metadata" : {},
+                "routes": set(),
+                "feeds": set(),
+                "unmapped_routes": set(),
+                "platforms": {
+                    "northbound": [],
+                    "southbound": [],
+                    "unknown": [],
+                },
+                "latitude": config.get("latitude"),
+                "longitude": config.get("longitude"),
+                "ada": config.get("ada", False),
+            }
+
+        complex_config = complexes[complex_id]
+
+        # Preserve the original GTFS parent station IDs.
+        complex_config["station_ids"].append(config["station_id"])
+
+        complex_config["station_metadata"][config["station_id"]] = {
+            "line": config.get("line"),
+            "division": config.get("division"),
+            "mta_station_id": config.get("mta_station_id"),
+            "latitude": config.get("latitude"),
+            "longitude": config.get("longitude"),
+            "ada": config.get("ada", False),
+        }
+        # Combine lines, routes, feeds, and unmapped routes.
+        line = config.get("line")
+        if line and line not in complex_config["lines"]:
+            complex_config["lines"].append(line)
+
+        complex_config["routes"].update(config.get("routes", []))
+        complex_config["feeds"].update(config.get("feeds", []))
+        complex_config["unmapped_routes"].update(
+            config.get("unmapped_routes", [])
+        )
+
+        # Combine platforms without duplicating stop IDs.
+        for direction, platforms in config["platforms"].items():
+            existing_ids = {
+                platform["stop_id"]
+                for platform in complex_config["platforms"].get(
+                    direction, []
+                )
+            }
+
+            for platform in platforms:
+                if platform["stop_id"] not in existing_ids:
+                    complex_config["platforms"].setdefault(
+                        direction, []
+                    ).append(platform)
+                    existing_ids.add(platform["stop_id"])
+
+        # A complex is considered accessible if at least one
+        # constituent station is marked accessible.
+        complex_config["ada"] = (
+            complex_config["ada"] or config.get("ada", False)
+        )
+
+    # Convert sets to sorted lists for JSON serialization.
+    for config in complexes.values():
+        config["station_ids"].sort()
+        config["lines"].sort()
+        config["routes"] = sorted(config["routes"])
+        config["feeds"] = sorted(config["feeds"])
+        config["unmapped_routes"] = sorted(
+            config["unmapped_routes"]
+        )
+
+    return complexes
+
 def _build_configurations(archive, station_metadata=None):
     """Build compact configurations for supported stations."""
 
@@ -297,7 +390,7 @@ def _build_configurations(archive, station_metadata=None):
             "unmapped_routes": unmapped_routes,
         }
 
-    return configurations
+    return _aggregate_station_complexes(configurations)
 
 def build_station_cache():
     """Download GTFS once and write compact station configurations."""
@@ -373,23 +466,26 @@ def load_station_cache():
         ) from error
 
 
+
 def get_station_list(configurations):
-    """Return the station list with identifying metadata."""
+    """Return a sorted list of supported station complexes."""
+
+    stations = []
+
+    for config in configurations.values():
+        stations.append({
+            "station_id": config["station_id"],
+            "name": config["name"],
+            "borough": config.get("borough"),
+            "lines": config.get("lines", []),
+            "routes": config.get("routes", []),
+            "latitude": config.get("latitude"),
+            "longitude": config.get("longitude"),
+            "ada": config.get("ada", False),
+        })
 
     return sorted(
-        [
-            {
-                "station_id": config["station_id"],
-                "name": config["name"],
-                "borough": config.get("borough"),
-                "line": config.get("line"),
-                "routes": config["routes"],
-                "latitude": config.get("latitude"),
-                "longitude": config.get("longitude"),
-                "ada": config.get("ada"),
-            }
-            for config in configurations.values()
-        ],
+        stations,
         key=lambda station: (
             station["borough"] or "",
             station["name"].casefold(),
